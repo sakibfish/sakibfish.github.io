@@ -890,9 +890,17 @@
         </div>
 
         <div class="lg:col-span-6 space-y-4">
-          <div class="flex items-center justify-between gap-2">
-            <h2 class="font-bold text-slate-900 dark:text-white text-base">Verified Student Reviews</h2>
-            <select id="reviewFilterSubject" aria-label="Filter student reviews by subject" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-marine-500">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 class="font-bold text-slate-900 dark:text-white text-base">Verified Student Reviews</h2>
+              <span id="reviewSyncBadge" class="hidden px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">Live Synced</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button id="refreshReviewsBtn" type="button" title="Refresh live reviews" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                Refresh
+              </button>
+              <select id="reviewFilterSubject" aria-label="Filter student reviews by subject" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-marine-500">
               <option value="all">All Subjects</option>
               <option value="Biology & Chemistry">Biology &amp; Chemistry</option>
               <option value="Physics & Mathematics">Physics &amp; Mathematics</option>
@@ -900,6 +908,7 @@
               <option value="Python & Data Science">Python &amp; Data Science</option>
               <option value="Other Subject">Other Subject</option>
             </select>
+            </div>
           </div>
           <div id="reviewsList" class="space-y-3.5"></div>
         </div>
@@ -1283,6 +1292,8 @@
       }
     ];
 
+    // Paste your deployed Google Apps Script Web App URL below (ends with /exec) to auto-publish reviews globally
+    const REVIEWS_API_URL = 'https://script.google.com/macros/s/AKfycbz1KEzXfoTNVdD5_C0WHWFXCNGYdgJdTAqTLeyMcpjUsVT_N46gih2hhvb5Kr-Z4qyrwg/exec';
     const VERIFIED_SEED_REVIEWS = [];
     const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
     const EDU_EMAIL_REGEX = /@[^@\s]+\.(edu|ac)(\.[a-z]{2,3})?$/i;
@@ -1576,6 +1587,54 @@
       state.reviews = [...localReviews, ...VERIFIED_SEED_REVIEWS];
     }
 
+    async function fetchRemoteReviews(showNotice = false) {
+      if (!REVIEWS_API_URL || !REVIEWS_API_URL.startsWith('https://')) return;
+      const badge = document.getElementById('reviewSyncBadge');
+      try {
+        const res = await fetch(REVIEWS_API_URL, { method: 'GET' });
+        if (!res.ok) throw new Error('Network error');
+        const data = await res.json();
+        if (Array.isArray(data.reviews)) {
+          const remote = data.reviews.map((r, idx) => ({
+            id: r.id || `remote-${idx}`,
+            name: r.name || 'Student',
+            university: r.university || '',
+            subject: r.subject || 'STEM',
+            rating: Number(r.rating) || 5,
+            text: r.text || '',
+            isEdu: Boolean(r.isEdu),
+            maskedEmail: r.maskedEmail || '',
+            maskedPhone: r.maskedPhone || '',
+            date: r.date || '',
+            isLocal: false
+          }));
+          const localOnly = state.reviews.filter((r) => r.isLocal);
+          state.reviews = [...remote, ...localOnly, ...VERIFIED_SEED_REVIEWS];
+          renderReviews();
+          if (badge) badge.classList.remove('hidden');
+          if (showNotice) showToast(`Synced ${remote.length} live verified ${remote.length === 1 ? 'review' : 'reviews'}`);
+        }
+      } catch (err) {
+        if (showNotice) showToast('Could not reach live review sheet right now');
+      }
+    }
+
+    async function postRemoteReview(payload) {
+      if (!REVIEWS_API_URL || !REVIEWS_API_URL.startsWith('https://')) return { remote: false };
+      try {
+        const res = await fetch(REVIEWS_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error('Post failed');
+        const data = await res.json();
+        return { remote: true, approved: Boolean(data.approved) };
+      } catch (err) {
+        return { remote: false, error: true };
+      }
+    }
+
     function saveLocalReviews() {
       const localOnly = state.reviews.filter((r) => r.isLocal);
       try {
@@ -1724,6 +1783,15 @@
       updateExpTabs();
       updateStarUI();
       renderReviews();
+      fetchRemoteReviews(false);
+
+      document.getElementById('refreshReviewsBtn')?.addEventListener('click', () => {
+        if (!REVIEWS_API_URL) {
+          showToast('Connect your Google Apps Script URL in index.html to sync live reviews');
+        } else {
+          fetchRemoteReviews(true);
+        }
+      });
 
       const initialHash = (window.location.hash || '#home').replace('#', '');
       navigateTo(initialHash, false);
@@ -1868,7 +1936,7 @@
       const reviewForm = document.getElementById('reviewForm');
       const formErrorBanner = document.getElementById('formErrorBanner');
       if (reviewForm) {
-        reviewForm.addEventListener('submit', (e) => {
+        reviewForm.addEventListener('submit', async (e) => {
           e.preventDefault();
           const check = validateReviewInputs();
           if (!check.ok) {
@@ -1880,23 +1948,34 @@
           }
           if (formErrorBanner) formErrorBanner.classList.add('hidden');
 
+          const submitBtn = reviewForm.querySelector('button[type="submit"]');
+          if (submitBtn) submitBtn.disabled = true;
+
           const { name, university, subject, email, isEdu, phoneClean, text, rating } = check.data;
-          state.reviews.unshift({
-            id: 'rev-' + Date.now(),
-            name,
-            university,
-            subject,
-            rating,
-            text,
-            isEdu,
-            maskedEmail: maskEmail(email),
-            maskedPhone: maskBdPhone(phoneClean),
-            date: new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' }),
-            isLocal: true
+          const dateStr = new Date().toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+          const maskedEmail = maskEmail(email);
+          const maskedPhone = maskBdPhone(phoneClean);
+
+          const remoteRes = await postRemoteReview({
+            name, university, subject, rating, text, email, isEdu,
+            phone: phoneClean, maskedEmail, maskedPhone, date: dateStr
           });
 
-          saveLocalReviews();
-          renderReviews();
+          if (remoteRes.remote) {
+            await fetchRemoteReviews(false);
+            showToast(remoteRes.approved ? 'Verified review published live!' : 'Review submitted for approval!');
+          } else {
+            state.reviews.unshift({
+              id: 'rev-' + Date.now(),
+              name, university, subject, rating, text, isEdu,
+              maskedEmail, maskedPhone, date: dateStr, isLocal: true
+            });
+            saveLocalReviews();
+            renderReviews();
+            showToast('Review verified and saved locally!');
+          }
+
+          if (submitBtn) submitBtn.disabled = false;
           reviewForm.reset();
           state.selectedRating = 5;
           updateStarUI();
@@ -1908,7 +1987,6 @@
             phoneFeedback.textContent = '11-digit BD number (013–019)';
             phoneFeedback.className = 'mt-1 text-[11px] text-slate-500 dark:text-slate-400 min-h-[16px]';
           }
-          showToast('Review verified and posted!');
         });
       }
 
